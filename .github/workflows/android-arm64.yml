@@ -26,6 +26,40 @@ jobs:
           unzip -q android-port.zip
           python3 android-port/apply.py
 
+      - name: Android fixes (assets + GPU log)
+        run: |
+          python3 - <<'PY'
+          import sys
+
+          def patch(path, old, new):
+              s = open(path, encoding="utf-8").read()
+              if new in s:
+                  print("already patched:", path)
+                  return
+              if s.count(old) != 1:
+                  sys.exit("ERROR: expected 1 match in %s, found %d" % (path, s.count(old)))
+              open(path, "w", encoding="utf-8").write(s.replace(old, new))
+              print("patched:", path)
+
+          patch(
+              "src/reipan/io/reipan_paths.cpp",
+              "    if (IsAssetUrl(base))\n    {\n        dir = \"\";\n",
+              "#ifdef __ANDROID__\n    const bool in_apk = true;\n#else\n    const bool in_apk = IsAssetUrl(base);\n#endif\n    if (in_apk)\n    {\n        dir = \"\";\n",
+          )
+
+          patch(
+              "src/reipan/rendering/reipan_renderer.cpp",
+              "    g_backend_started = g_backend;\n",
+              "#ifdef __ANDROID__\n"
+              "    SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_VERBOSE);\n"
+              "    SDL_SetLogPriority(SDL_LOG_CATEGORY_VIDEO, SDL_LOG_PRIORITY_VERBOSE);\n"
+              "    for (int i = 0; i < SDL_GetNumGPUDrivers(); i++)\n"
+              "        SDL_Log(\"ReiPan SDL_GPU: driver %d built in: %s\", i, SDL_GetGPUDriver(i));\n"
+              "#endif\n"
+              "    g_backend_started = g_backend;\n",
+          )
+          PY
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
