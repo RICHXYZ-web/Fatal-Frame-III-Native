@@ -189,6 +189,13 @@ jobs:
           </manifest>
           MANIFEST_EOF
 
+      - name: Remove unused SDL gradle wrapper
+        run: rm -rf build-android/_deps/sdl3-src/android-project/gradle
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
