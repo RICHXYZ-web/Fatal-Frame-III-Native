@@ -26,7 +26,7 @@ jobs:
           unzip -q android-port.zip
           python3 android-port/apply.py
 
-      - name: Android fixes (assets + GPU log)
+      - name: Android fixes (assets + GPU)
         run: |
           python3 - <<'PY'
           import sys
@@ -47,17 +47,64 @@ jobs:
               "#ifdef __ANDROID__\n    const bool in_apk = true;\n#else\n    const bool in_apk = IsAssetUrl(base);\n#endif\n    if (in_apk)\n    {\n        dir = \"\";\n",
           )
 
-          patch(
-              "src/reipan/rendering/reipan_renderer.cpp",
-              "    g_backend_started = g_backend;\n",
+          R = "src/reipan/rendering/reipan_renderer.cpp"
+
+          helper = r'''#ifdef __ANDROID__
+          static SDL_GPUDevice *ReiPanMakeGpuDevice(SDL_GPUShaderFormat formats, bool debug, const char *driver, bool relaxed)
+          {
+              SDL_PropertiesID pr = SDL_CreateProperties();
+              SDL_SetBooleanProperty(pr, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug);
+              SDL_SetBooleanProperty(pr, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_SPIRV) != 0);
+              SDL_SetBooleanProperty(pr, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_DXIL) != 0);
+              SDL_SetBooleanProperty(pr, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_MSL) != 0);
+              if (driver != nullptr)
+              {
+                  SDL_SetStringProperty(pr, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, driver);
+              }
+          #ifdef SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN
+              SDL_SetBooleanProperty(pr, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+          #endif
+              if (relaxed)
+              {
+          #ifdef SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN
+                  SDL_SetBooleanProperty(pr, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
+          #endif
+          #ifdef SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN
+                  SDL_SetBooleanProperty(pr, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN, false);
+          #endif
+          #ifdef SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN
+                  SDL_SetBooleanProperty(pr, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
+          #endif
+              }
+              SDL_GPUDevice *dev = SDL_CreateGPUDeviceWithProperties(pr);
+              SDL_DestroyProperties(pr);
+              return dev;
+          }
+
+          static SDL_GPUDevice *ReiPanCreateGpuDevice(SDL_GPUShaderFormat formats, bool debug, const char *driver)
+          {
+              SDL_GPUDevice *dev = ReiPanMakeGpuDevice(formats, debug, driver, false);
+              if (dev == nullptr)
+              {
+                  SDL_Log("ReiPan SDL_GPU: retrying with relaxed Vulkan features");
+                  dev = ReiPanMakeGpuDevice(formats, debug, driver, true);
+              }
+              return dev;
+          }
+          #endif
+
+          '''
+          patch(R, "/*\n * A device on the backend SDL names `driver`",
+                helper + "/*\n * A device on the backend SDL names `driver`")
+          patch(R,
+              "    SDL_GPUDevice *device = SDL_CreateGPUDevice(formats, false, driver);\n",
+              "#ifdef __ANDROID__\n    SDL_GPUDevice *device = ReiPanCreateGpuDevice(formats, false, driver);\n#else\n    SDL_GPUDevice *device = SDL_CreateGPUDevice(formats, false, driver);\n#endif\n")
+          patch(R, "    g_backend_started = g_backend;\n",
               "#ifdef __ANDROID__\n"
               "    SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_VERBOSE);\n"
               "    SDL_SetLogPriority(SDL_LOG_CATEGORY_VIDEO, SDL_LOG_PRIORITY_VERBOSE);\n"
-              "    for (int i = 0; i < SDL_GetNumGPUDrivers(); i++)\n"
-              "        SDL_Log(\"ReiPan SDL_GPU: driver %d built in: %s\", i, SDL_GetGPUDriver(i));\n"
               "#endif\n"
-              "    g_backend_started = g_backend;\n",
-          )
+              "    g_backend_started = g_backend;\n")
           PY
 
       - name: Setup Java
@@ -211,6 +258,7 @@ jobs:
                   <activity
                       android:name="org.libsdl.app.SDLActivity"
                       android:exported="true"
+                      android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
                       android:launchMode="singleInstance"
                       android:screenOrientation="sensorLandscape"
                       android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
