@@ -1,0 +1,218 @@
+name: Android ARM64 APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - '**'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Apply Android port
+        run: |
+          test -f android-port.zip || { echo "android-port.zip tidak ada di root repo"; exit 1; }
+          rm -rf android-port
+          unzip -q android-port.zip
+          python3 android-port/apply.py
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build git zip unzip
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Install Android components
+        run: |
+          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865"
+
+      - name: Configure Android
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          test -f "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
+          cmake -S . -B build-android -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 -DANDROID_STL=c++_shared -DREIPAN_COMPILE_SHADERS=OFF -DCMAKE_BUILD_TYPE=Debug
+
+      - name: Build native library
+        run: |
+          set -o pipefail
+          cmake --build build-android --target ReiPan --parallel 2 -- -k 0 2>&1 | tee build-android/build.log
+
+      - name: Show compile errors
+        if: failure()
+        run: |
+          echo "===== ERRORS ====="
+          grep -B1 -A6 "error:" build-android/build.log | head -150 || true
+          echo "===== FAILED FILES ====="
+          grep "^FAILED" build-android/build.log | cut -c1-200 || true
+
+      - name: Prepare APK project
+        run: |
+          set -e
+          NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          A=android/app/src/main
+          mkdir -p $A/jniLibs/arm64-v8a $A/java/org/libsdl $A/assets
+
+          for f in build-android/libmain.so \
+                   build-android/_deps/sdl3-build/libSDL3.so \
+                   "$LLVM/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"; do
+            test -f "$f" || { echo "MISSING: $f"; exit 1; }
+            cp "$f" $A/jniLibs/arm64-v8a/
+          done
+          "$LLVM/bin/llvm-strip" --strip-unneeded $A/jniLibs/arm64-v8a/*.so
+          ls -la $A/jniLibs/arm64-v8a/
+
+          SDLJ=build-android/_deps/sdl3-src/android-project/app/src/main/java/org/libsdl/app
+          test -d "$SDLJ" || { echo "MISSING SDL java: $SDLJ"; exit 1; }
+          cp -r "$SDLJ" $A/java/org/libsdl/
+
+          if [ -d resources ]; then cp -r resources $A/assets/; fi
+          if [ -d build-android/ReiPan/resources ]; then
+            mkdir -p $A/assets/resources
+            cp -r build-android/ReiPan/resources/. $A/assets/resources/
+          fi
+          echo "assets: $(find $A/assets -type f | wc -l) files, $(du -sh $A/assets | cut -f1)"
+
+          cat > android/settings.gradle <<'GRADLE_EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "ReiPan"
+          include ':app'
+          GRADLE_EOF
+
+          cat > android/build.gradle <<'GRADLE_EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          GRADLE_EOF
+
+          cat > android/gradle.properties <<'GRADLE_EOF'
+          org.gradle.jvmargs=-Xmx3g
+          android.nonTransitiveRClass=true
+          GRADLE_EOF
+
+          cat > android/app/build.gradle <<'GRADLE_EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'org.reipan.fatalframe3'
+              compileSdk 35
+              buildToolsVersion '35.0.0'
+
+              defaultConfig {
+                  applicationId 'org.reipan.fatalframe3'
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName '0.1'
+                  ndk {
+                      abiFilters 'arm64-v8a'
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              packaging {
+                  jniLibs {
+                      useLegacyPackaging = true
+                  }
+              }
+          }
+          GRADLE_EOF
+
+          cat > $A/AndroidManifest.xml <<'MANIFEST_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-feature android:glEsVersion="0x00020000" />
+              <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="false" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+              <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+
+              <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+
+              <application
+                  android:label="Fatal Frame III (ReiPan)"
+                  android:allowBackup="true"
+                  android:hardwareAccelerated="true">
+
+                  <activity
+                      android:name="org.libsdl.app.SDLActivity"
+                      android:exported="true"
+                      android:launchMode="singleInstance"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          MANIFEST_EOF
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build APK
+        run: |
+          gradle -p android assembleDebug --no-daemon --stacktrace
+          ls -la android/app/build/outputs/apk/debug/
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: reipan-android-arm64-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Publish APK to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest-android --yes --cleanup-tag || true
+          gh release create latest-android android/app/build/outputs/apk/debug/app-debug.apk \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Android build (${GITHUB_SHA::7})" \
+            --notes "Debug APK built from commit ${GITHUB_SHA::7}"
