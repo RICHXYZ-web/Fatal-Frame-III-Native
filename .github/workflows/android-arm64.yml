@@ -276,6 +276,13 @@ jobs:
           </manifest>
           MANIFEST_EOF
 
+      - name: Touch controls (manifest)
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's#org.libsdl.app.SDLActivity#org.reipan.fatalframe3.ReiPanActivity#' $M
+          sed -i 's#android:exported="true"#android:exported="true"\n            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"#' $M
+          grep -n "ReiPanActivity\|Theme" $M
+
       - name: Remove unused SDL gradle wrapper
         run: rm -rf build-android/_deps/sdl3-src/android-project/gradle
 
