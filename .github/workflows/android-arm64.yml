@@ -107,10 +107,12 @@ jobs:
               "    g_backend_started = g_backend;\n")
           PY
 
-      - name: Touch controls (sources)
+      - name: Touch controls (manifest)
         run: |
-          unzip -oq android-touch.zip
-          python3 touch/apply_touch.py
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's#org.libsdl.app.SDLActivity#org.reipan.fatalframe3.ReiPanActivity#' $M
+          grep -q 'android:theme=' $M || sed -i 's#android:exported="true"#android:exported="true"\n            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"#' $M
+          grep -n "ReiPanActivity\|theme" $M
 
       - name: Setup Java
         uses: actions/setup-java@v4
