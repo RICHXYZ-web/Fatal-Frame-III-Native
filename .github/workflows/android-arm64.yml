@@ -107,6 +107,11 @@ jobs:
               "    g_backend_started = g_backend;\n")
           PY
 
+      - name: Touch controls (sources)
+        run: |
+          unzip -oq android-touch.zip
+          python3 touch/apply_touch.py
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
