@@ -107,12 +107,11 @@ jobs:
               "    g_backend_started = g_backend;\n")
           PY
 
-      - name: Touch controls (manifest)
+      - name: Touch controls (sources)
         run: |
-          M=android/app/src/main/AndroidManifest.xml
-          sed -i 's#org.libsdl.app.SDLActivity#org.reipan.fatalframe3.ReiPanActivity#' $M
-          grep -q 'android:theme=' $M || sed -i 's#android:exported="true"#android:exported="true"\n            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"#' $M
-          grep -n "ReiPanActivity\|theme" $M
+          test -f android-touch.zip || { echo "android-touch.zip tidak ada di root repo"; exit 1; }
+          unzip -oq android-touch.zip
+          python3 touch/apply_touch.py
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -282,8 +281,8 @@ jobs:
         run: |
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's#org.libsdl.app.SDLActivity#org.reipan.fatalframe3.ReiPanActivity#' $M
-          sed -i 's#android:exported="true"#android:exported="true"\n            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"#' $M
-          grep -n "ReiPanActivity\|Theme" $M
+          grep -q 'android:theme=' $M || sed -i 's#android:exported="true"#android:exported="true"\n            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"#' $M
+          grep -n "ReiPanActivity\|theme" $M
 
       - name: Remove unused SDL gradle wrapper
         run: rm -rf build-android/_deps/sdl3-src/android-project/gradle
