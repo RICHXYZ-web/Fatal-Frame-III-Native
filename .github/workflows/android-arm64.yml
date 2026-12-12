@@ -99,12 +99,6 @@ jobs:
           patch(R,
               "    SDL_GPUDevice *device = SDL_CreateGPUDevice(formats, false, driver);\n",
               "#ifdef __ANDROID__\n    SDL_GPUDevice *device = ReiPanCreateGpuDevice(formats, false, driver);\n#else\n    SDL_GPUDevice *device = SDL_CreateGPUDevice(formats, false, driver);\n#endif\n")
-          patch(R, "    g_backend_started = g_backend;\n",
-              "#ifdef __ANDROID__\n"
-              "    SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_VERBOSE);\n"
-              "    SDL_SetLogPriority(SDL_LOG_CATEGORY_VIDEO, SDL_LOG_PRIORITY_VERBOSE);\n"
-              "#endif\n"
-              "    g_backend_started = g_backend;\n")
           PY
 
       - name: Touch controls (sources)
@@ -137,7 +131,7 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
           test -f "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
-          cmake -S . -B build-android -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 -DANDROID_STL=c++_shared -DREIPAN_COMPILE_SHADERS=OFF -DCMAKE_BUILD_TYPE=Debug
+          cmake -S . -B build-android -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 -DANDROID_STL=c++_shared -DREIPAN_COMPILE_SHADERS=OFF -DCMAKE_BUILD_TYPE=Release
 
       - name: Build native library
         run: |
@@ -276,6 +270,14 @@ jobs:
               </application>
           </manifest>
           MANIFEST_EOF
+
+      - name: Copy UI fonts into APK
+        run: |
+          W=android/app/src/main/assets/resources/fonts
+          mkdir -p $W
+          find build-android -name 'CrimsonText-*.ttf' -exec cp -f {} $W/ \;
+          ls -la $W
+          ls $W/CrimsonText-*.ttf > /dev/null
 
       - name: Touch controls (manifest)
         run: |
