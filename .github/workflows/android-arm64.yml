@@ -103,9 +103,10 @@ jobs:
 
       - name: Touch controls (sources)
         run: |
-          test -f android-touch.zip || { echo "android-touch.zip tidak ada di root repo"; exit 1; }
-          unzip -oq android-touch.zip
-          python3 touch/apply_touch.py
+          for f in apply_touch.py reipan_touch.h reipan_touch_android.cpp ReiPanActivity.java; do
+            test -f "$f" || { echo "$f tidak ada di root repo"; exit 1; }
+          done
+          python3 apply_touch.py
 
       - name: Setup Java
         uses: actions/setup-java@v4
