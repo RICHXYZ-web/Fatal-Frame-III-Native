@@ -150,3 +150,147 @@ patch(R,
       "    {\n        static thread_local bool boosted = false;\n"
       "        if (!boosted)\n        {\n            boosted = true;\n            ReiPan_AndroidBoostThread();\n        }\n    }\n"
       "#endif\n")
+
+
+# ---- /storage/emulated/0/FatalFrame3: log, settings, saves and the disc ----------
+# The folder is the player's own: the log (reipan.log), reipan.ini and the memory
+# card live there, and a disc image dropped in it is found before anything else.
+# Needs "All files access"; without it the app falls back to its private folder.
+P = "src/reipan/io/reipan_paths.cpp"
+
+patch(P, "#include <filesystem>\n",
+      "#include <algorithm>\n#include <cctype>\n#include <filesystem>\n")
+
+helpers_user = r"""#ifdef __ANDROID__
+// REIPAN_FF3_FOLDER_BEGIN
+const char *const kAppFolder = "/storage/emulated/0/FatalFrame3/";
+
+/* The folder, created if need be, or an empty string when this app cannot write
+ * there (no "All files access" yet).  Written to once to be sure. */
+std::string WritableAppFolder()
+{
+    std::error_code ec;
+    std::filesystem::create_directories(kAppFolder, ec);
+
+    const std::string probe = std::string(kAppFolder) + ".write_test";
+    SDL_IOStream *io = SDL_IOFromFile(probe.c_str(), "wb");
+    if (io == nullptr)
+    {
+        return std::string();
+    }
+    SDL_CloseIO(io);
+    std::filesystem::remove(probe, ec);
+    return kAppFolder;
+}
+
+/* The settings and the card the app kept privately before, carried over the
+ * one time the shared folder has none of its own. */
+void CarryOverInternalData(const std::string &from_dir, const std::string &to_dir)
+{
+    struct Item
+    {
+        const char *name;
+        bool        directory;
+    };
+    static const Item items[] = {
+        {"reipan.ini", false},
+        {"memcard", true},
+    };
+
+    for (const Item &item : items)
+    {
+        const std::filesystem::path from = std::filesystem::path(from_dir) / item.name;
+        const std::filesystem::path to   = std::filesystem::path(to_dir) / item.name;
+        std::error_code ec;
+
+        if (std::filesystem::exists(to, ec) || !std::filesystem::exists(from, ec))
+        {
+            continue;
+        }
+        if (item.directory)
+        {
+            std::filesystem::copy(from, to, std::filesystem::copy_options::recursive, ec);
+        }
+        else
+        {
+            std::filesystem::copy_file(from, to, ec);
+        }
+    }
+}
+// REIPAN_FF3_FOLDER_END
+#endif
+
+"""
+patch(P, "std::string ComputeUserDir()\n{\n", helpers_user + "std::string ComputeUserDir()\n{\n")
+
+patch(P,
+      "    std::error_code ec;\n    std::filesystem::create_directories(dir, ec);\n\n    MigrateLegacyUserData(dir);\n",
+      "#ifdef __ANDROID__\n"
+      "    if (!overridden)\n    {\n"
+      "        const std::string shared = WritableAppFolder();\n"
+      "        if (!shared.empty())\n        {\n"
+      "            CarryOverInternalData(dir, shared);\n"
+      "            dir = shared;\n"
+      "        }\n"
+      "        else\n        {\n"
+      "            SDL_Log(\"ReiPan paths: %s is not writable yet (All files access?); \"\n"
+      "                    \"keeping the log and settings in %s\", kAppFolder, dir.c_str());\n"
+      "        }\n"
+      "    }\n"
+      "#endif\n\n"
+      "    std::error_code ec;\n    std::filesystem::create_directories(dir, ec);\n\n    MigrateLegacyUserData(dir);\n")
+
+finder = r"""#ifdef __ANDROID__
+// REIPAN_FF3_ISO_BEGIN
+/* A disc image sitting in the FatalFrame3 folder: the player's own place for
+ * it, tried before anything found elsewhere. */
+std::string FindAppFolderIso()
+{
+    std::vector<std::string> names;
+    std::error_code          ec;
+
+    for (const auto &entry : std::filesystem::directory_iterator(kAppFolder, ec))
+    {
+        std::error_code e2;
+        if (!entry.is_regular_file(e2))
+        {
+            continue;
+        }
+        std::string ext = entry.path().extension().string();
+        for (char &c : ext)
+        {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        if (ext == ".iso" || ext == ".bin" || ext == ".img")
+        {
+            names.push_back(ForwardSlashes(entry.path().string()));
+        }
+    }
+    std::sort(names.begin(), names.end());
+
+    for (const std::string &name : names)
+    {
+        if (FindGameInImage(name, nullptr) == REIPAN_GAMEFILE_OK)
+        {
+            SDL_Log("ReiPan paths: found a disc image in %s: %s", kAppFolder, name.c_str());
+            return name;
+        }
+    }
+    return std::string();
+}
+// REIPAN_FF3_ISO_END
+"""
+patch(P,
+      "#ifdef __ANDROID__\n/* A disc image kept anywhere on shared storage (Download, Documents, an SD\n",
+      finder + "\n/* A disc image kept anywhere on shared storage (Download, Documents, an SD\n")
+
+patch(P,
+      "    scanned_at = now;\n    cached.clear();\n",
+      "    scanned_at = now;\n    cached.clear();\n\n"
+      "    cached = FindAppFolderIso();\n    if (!cached.empty())\n    {\n        return cached;\n    }\n")
+
+patch(P,
+      "    std::string sideloaded;\n    if (configured[0] == '\\0' || !HoldsGameFiles(configured))\n    {\n",
+      "    std::string sideloaded = FindAppFolderIso();\n"
+      "    if (!sideloaded.empty())\n    {\n        configured = sideloaded.c_str();\n    }\n"
+      "    else if (configured[0] == '\\0' || !HoldsGameFiles(configured))\n    {\n")
