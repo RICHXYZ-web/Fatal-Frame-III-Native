@@ -128,6 +128,49 @@ jobs:
         run: |
           sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865"
 
+      - name: Cache FFmpeg (Android)
+        uses: actions/cache@v4
+        with:
+          path: build-ffmpeg-android/install
+          key: ffmpeg-7.1.1-ndk29-arm64-api21-v1
+
+      - name: Build FFmpeg (MPEG-2 decoder for the cutscenes)
+        run: |
+          set -e
+          NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          PREFIX="$PWD/build-ffmpeg-android/install"
+          if [ ! -f "$PREFIX/lib/libavcodec.a" ]; then
+            mkdir -p build-ffmpeg-android
+            cd build-ffmpeg-android
+            curl -fL --retry 3 -o ffmpeg.tar https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz \
+              || curl -fL --retry 3 -o ffmpeg.tar https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n7.1.1.tar.gz
+            tar xf ffmpeg.tar
+            cd "$(find . -maxdepth 1 -mindepth 1 -type d ! -name install | head -1)"
+            ./configure \
+              --prefix="$PREFIX" \
+              --target-os=android --arch=aarch64 --cpu=armv8-a --enable-cross-compile \
+              --cc="$TC/bin/aarch64-linux-android21-clang" \
+              --cxx="$TC/bin/aarch64-linux-android21-clang++" \
+              --ar="$TC/bin/llvm-ar" --ranlib="$TC/bin/llvm-ranlib" \
+              --strip="$TC/bin/llvm-strip" --nm="$TC/bin/llvm-nm" \
+              --sysroot="$TC/sysroot" \
+              --extra-cflags="-O2 -fPIC" \
+              --enable-static --disable-shared --enable-pic \
+              --disable-everything --disable-autodetect --disable-programs --disable-doc \
+              --disable-debug --disable-network --disable-avdevice --disable-avformat \
+              --disable-avfilter \
+              --enable-avcodec --enable-swscale \
+              --enable-decoder=mpeg2video --enable-decoder=mpeg1video \
+              --enable-parser=mpegvideo \
+              || { tail -60 ffbuild/config.log; exit 1; }
+            make -j"$(nproc)"
+            make install
+            cd "$GITHUB_WORKSPACE"
+          fi
+          ls -la "$PREFIX/lib"
+          echo "REIPAN_ANDROID_FFMPEG_DIR=$PREFIX" >> "$GITHUB_ENV"
+
       - name: Configure Android
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
