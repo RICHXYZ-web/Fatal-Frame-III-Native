@@ -55,9 +55,6 @@ public class ReiPanActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        envDefault("REIPAN_RENDER_RES", "window");
-        envDefault("REIPAN_RENDER_SCALE", "0.6");
-        envDefault("REIPAN_LIGHTING_MODE", "vertex");
         super.onCreate(savedInstanceState);
         try {
             getWindow().setSustainedPerformanceMode(true);

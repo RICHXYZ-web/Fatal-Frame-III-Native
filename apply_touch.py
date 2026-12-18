@@ -107,20 +107,151 @@ patch(G,
       "    SetCapture(g_look_requested && g_set.look && g_available &&\n"
       "               !ReiPanUi::MainMenuBarVisible());\n#endif\n")
 
-# ---- a phone panel is ~4x the PS2's pixels: rasterise at PS2 density x 1.5 ----
-# The default (match_window) renders at the screen's 1612x720; on a Helio G99's
-# Mali-G57 the fill cost is what drags the frame rate down.  native x 1.5 is
-# 960x672, upscaled.  Only the untouched default is moved, so a reipan.ini that
-# asks for native or window_scale keeps its own mode and scale.
+# ---- defaults for a phone (Helio G99 class), kept as defaults ----------------
+# Changed in the table itself, not after the file is read: a reipan.ini, or the
+# options page, still decides.  A phone panel is ~4x the PS2's pixels, so the
+# picture is drawn at PS2 density x 1.5 (960x672) and upscaled; the soft-shadow
+# filter and the per-pixel film grain are the two costliest extras.
 C = "src/reipan/reipan_config.cpp"
 patch(C,
-      '    ReadFloat("render", "scale", &r->render_scale);\n',
-      '    ReadFloat("render", "scale", &r->render_scale);\n'
-      '#ifdef __ANDROID__\n'
-      '    if (r->render_mode == REIPAN_RENDER_RES_MATCH_WINDOW)\n    {\n'
-      '        r->render_mode = REIPAN_RENDER_RES_NATIVE_PS2;\n'
-      '        r->render_scale = 1.5f;\n    }\n'
-      '#endif\n')
+      "        /* .render_mode       = */ REIPAN_RENDER_RES_MATCH_WINDOW,\n"
+      "        /* .render_scale      = */ 1.0f,\n",
+      "#ifdef __ANDROID__\n"
+      "        /* .render_mode       = */ REIPAN_RENDER_RES_NATIVE_PS2,\n"
+      "        /* .render_scale      = */ 1.5f,\n"
+      "#else\n"
+      "        /* .render_mode       = */ REIPAN_RENDER_RES_MATCH_WINDOW,\n"
+      "        /* .render_scale      = */ 1.0f,\n"
+      "#endif\n")
+patch(C,
+      "        /* .shadow_filter     = */ REIPAN_SHADOW_FILTER_SOFT,\n",
+      "#ifdef __ANDROID__\n"
+      "        /* .shadow_filter     = */ REIPAN_SHADOW_FILTER_NONE,\n"
+      "#else\n"
+      "        /* .shadow_filter     = */ REIPAN_SHADOW_FILTER_SOFT,\n"
+      "#endif\n")
+patch(C,
+      "        /* .film_grain        = */ REIPAN_FILM_GRAIN_NATIVE,\n",
+      "#ifdef __ANDROID__\n"
+      "        /* .film_grain        = */ REIPAN_FILM_GRAIN_PS2,\n"
+      "#else\n"
+      "        /* .film_grain        = */ REIPAN_FILM_GRAIN_NATIVE,\n"
+      "#endif\n")
+
+# ---- dynamic resolution: hold the frame rate by trading pixels ---------------
+# The game runs at 30 fps.  When a scene (a ghost's effects, the finder) pushes
+# the frame past that, the render size is lowered a step at a time, down to 50%
+# of what was chosen; it is raised again only after a long clean run, and each
+# failed attempt doubles the wait before the next.
+R = "src/reipan/rendering/reipan_renderer.cpp"
+patch(R,
+      "float g_render_res_scale = 1.0f;\n",
+      "float g_render_res_scale = 1.0f;\n"
+      "#ifdef __ANDROID__\n"
+      "/* Multiplier on the render size, moved by ReiPanAdaptResolution(). */\n"
+      "float g_dyn_res = 1.0f;\n"
+      "#endif\n")
+patch(R,
+      "    /* SDL_GPU has no query for this; 16384 is the floor across every backend\n",
+      "#ifdef __ANDROID__\n"
+      "    if (g_render_res_mode != REIPAN_RENDER_RES_MATCH_WINDOW && g_dyn_res < 0.999f)\n"
+      "    {\n        w *= (double)g_dyn_res;\n        h *= (double)g_dyn_res;\n    }\n"
+      "#endif\n"
+      "    /* SDL_GPU has no query for this; 16384 is the floor across every backend\n")
+
+adapt = r"""#ifdef __ANDROID__
+// REIPAN_FF3_DYNRES_BEGIN
+static void ReiPanAdaptResolution(void)
+{
+    static Uint64 last_ns    = 0;
+    static Uint64 hold_until = 0;
+    static Uint64 last_up    = 0;
+    static Uint64 hold_ns    = 20ull * 1000000000ull;
+    static float  ema_ms     = 33.3f;
+    static int    slow       = 0;
+    static int    fast       = 0;
+
+    const Uint64 now = SDL_GetTicksNS();
+    const Uint64 prev = last_ns;
+    last_ns = now;
+
+    if (g_render_res_mode == REIPAN_RENDER_RES_MATCH_WINDOW)
+    {
+        g_dyn_res = 1.0f;
+        return;
+    }
+    if (prev == 0)
+    {
+        return;
+    }
+
+    const float ms = (float)(now - prev) / 1.0e6f;
+    if (ms > 250.0f)
+    {
+        /* A load, a pause or a resize is not a slow frame. */
+        slow = 0;
+        fast = 0;
+        return;
+    }
+    ema_ms += (ms - ema_ms) * 0.08f;
+
+    static int perf_frames = 0;
+    if (++perf_frames >= 300)
+    {
+        perf_frames = 0;
+        if (ema_ms > 34.5f)
+        {
+            SDL_Log("ReiPan perf: %.1f ms/frame, dynamic resolution %.0f%%",
+                    (double)ema_ms, (double)g_dyn_res * 100.0);
+        }
+    }
+
+    if (ema_ms > 36.0f)
+    {
+        fast = 0;
+        if (++slow >= 24 && g_dyn_res > 0.501f)
+        {
+            if (last_up != 0 && now - last_up < 15ull * 1000000000ull)
+            {
+                hold_ns = std::min<Uint64>(hold_ns * 2, 240ull * 1000000000ull);
+            }
+            g_dyn_res  = std::max(0.50f, g_dyn_res - 0.15f);
+            hold_until = now + hold_ns;
+            ema_ms     = 33.3f;
+            slow       = 0;
+            SDL_Log("ReiPan: dynamic resolution down to %.0f%%", (double)g_dyn_res * 100.0);
+        }
+    }
+    else if (ema_ms < 35.5f)
+    {
+        slow = 0;
+        if (++fast >= 400 && g_dyn_res < 0.999f && now > hold_until)
+        {
+            g_dyn_res  = std::min(1.0f, g_dyn_res + 0.10f);
+            last_up    = now;
+            hold_until = now + 15ull * 1000000000ull;
+            fast       = 0;
+            SDL_Log("ReiPan: dynamic resolution up to %.0f%%", (double)g_dyn_res * 100.0);
+        }
+    }
+    else
+    {
+        slow = 0;
+        fast = 0;
+    }
+}
+// REIPAN_FF3_DYNRES_END
+#endif
+
+"""
+patch(R,
+      "void ReiPan_RendererEndFrame(void)\n{\n    bool presented;\n",
+      adapt + "void ReiPan_RendererEndFrame(void)\n{\n    bool presented;\n")
+patch(R,
+      "    ReiPan_ProfilerBeginRenderer();\n\n    /* A malformed decoder path must not leave an unpublished vertex tail in\n",
+      "    ReiPan_ProfilerBeginRenderer();\n"
+      "#ifdef __ANDROID__\n    ReiPanAdaptResolution();\n#endif\n\n"
+      "    /* A malformed decoder path must not leave an unpublished vertex tail in\n")
 
 # ---- renderer: no frames while the app is in the background; fast cores ------
 # Backgrounding the app destroys the surface; acquiring a swapchain texture
@@ -294,3 +425,33 @@ patch(P,
       "    std::string sideloaded = FindAppFolderIso();\n"
       "    if (!sideloaded.empty())\n    {\n        configured = sideloaded.c_str();\n    }\n"
       "    else if (configured[0] == '\\0' || !HoldsGameFiles(configured))\n    {\n")
+
+
+# ---- cutscenes: the MPEG-2 decoder -------------------------------------------
+# The movies are PS2 MPEG-2; without FFmpeg's decoder the picture stays black
+# and only the sound plays.  The workflow builds a minimal static FFmpeg
+# (mpeg2video, swscale, avutil) for arm64 and points REIPAN_ANDROID_FFMPEG_DIR
+# at it; here CMake is told to use it where it would otherwise leave FFmpeg out.
+K = "CMakeLists.txt"
+patch(K,
+      "if(REIPAN_HAVE_FFMPEG)\n    target_compile_definitions(ReiPan PRIVATE REIPAN_HAVE_FFMPEG=1)\n",
+      """if(ANDROID AND DEFINED ENV{REIPAN_ANDROID_FFMPEG_DIR})
+    set(_reipan_ff "$ENV{REIPAN_ANDROID_FFMPEG_DIR}")
+    if(EXISTS "${_reipan_ff}/lib/libavcodec.a")
+        set(REIPAN_HAVE_FFMPEG ON)
+        set(FFMPEG_INCLUDE_DIR "${_reipan_ff}/include")
+        foreach(_lib avcodec swscale avutil)
+            if(NOT TARGET ${_lib})
+                add_library(${_lib} STATIC IMPORTED GLOBAL)
+                set_target_properties(${_lib} PROPERTIES
+                    IMPORTED_LOCATION "${_reipan_ff}/lib/lib${_lib}.a")
+            endif()
+        endforeach()
+        set_target_properties(avcodec swscale PROPERTIES INTERFACE_LINK_LIBRARIES avutil)
+        message(STATUS "FFmpeg for Android: ${_reipan_ff}")
+    endif()
+endif()
+
+if(REIPAN_HAVE_FFMPEG)
+    target_compile_definitions(ReiPan PRIVATE REIPAN_HAVE_FFMPEG=1)
+""")
