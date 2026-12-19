@@ -132,7 +132,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build-ffmpeg-android/install
-          key: ffmpeg-7.1.1-ndk29-arm64-api21-v1
+          key: ffmpeg-7.1.1-ndk29-arm64-api21-v2
 
       - name: Build FFmpeg (MPEG-2 decoder for the cutscenes)
         run: |
@@ -159,7 +159,7 @@ jobs:
               --enable-static --disable-shared --enable-pic \
               --disable-everything --disable-autodetect --disable-programs --disable-doc \
               --disable-debug --disable-network --disable-avdevice --disable-avformat \
-              --disable-avfilter \
+              --disable-avfilter --disable-swresample \
               --enable-avcodec --enable-swscale \
               --enable-decoder=mpeg2video --enable-decoder=mpeg1video \
               --enable-parser=mpegvideo \
@@ -355,6 +355,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish APK to Releases
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
